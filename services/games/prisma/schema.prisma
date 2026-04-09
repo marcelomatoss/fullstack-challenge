@@ -1,0 +1,69 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Round {
+  id           String      @id @default(uuid())
+  status       RoundStatus @default(WAITING)
+  crashPoint   Float?      @map("crash_point")
+  seed         String
+  hash         String
+  previousHash String?     @map("previous_hash")
+  startedAt    DateTime?   @map("started_at")
+  crashedAt    DateTime?   @map("crashed_at")
+  createdAt    DateTime    @default(now()) @map("created_at")
+
+  bets Bet[]
+
+  @@map("rounds")
+}
+
+model Bet {
+  id                String    @id @default(uuid())
+  roundId           String    @map("round_id")
+  playerId          String    @map("player_id")
+  playerName        String    @map("player_name")
+  amountCents       BigInt    @map("amount_cents")
+  status            BetStatus @default(PENDING)
+  cashoutMultiplier Float?    @map("cashout_multiplier")
+  payoutCents       BigInt?   @map("payout_cents")
+  autoCashout       Float?    @map("auto_cashout")
+  createdAt         DateTime  @default(now()) @map("created_at")
+
+  round Round @relation(fields: [roundId], references: [id])
+
+  @@unique([roundId, playerId])
+  @@map("bets")
+}
+
+enum RoundStatus {
+  WAITING
+  BETTING
+  RUNNING
+  CRASHED
+}
+
+enum BetStatus {
+  PENDING
+  PLACED
+  CASHED_OUT
+  LOST
+}
+
+model OutboxMessage {
+  id          String   @id @default(uuid())
+  aggregateId String   @map("aggregate_id")
+  type        String
+  payload     Json
+  published   Boolean  @default(false)
+  createdAt   DateTime @default(now()) @map("created_at")
+  publishedAt DateTime? @map("published_at")
+
+  @@index([published, createdAt])
+  @@map("outbox_messages")
+}

@@ -433,3 +433,268 @@ Não obrigatórios, mas diferenciam candidatos excepcionais:
 Entre em contato com o recrutador.
 
 Boa sorte — e que o multiplicador esteja ao seu favor! 🎲
+
+---
+
+# Implementação — Decisões de Arquitetura e Trade-offs
+
+## Setup Rápido
+
+```bash
+git clone <repo-url>
+cd fullstack-challenge
+bun install
+bun run docker:up   # Sobe tudo: Postgres, RabbitMQ, Keycloak, Kong, Games, Wallets, Frontend, Prometheus, Grafana
+```
+
+Nenhum passo manual necessário. O Keycloak importa o realm automaticamente, o Kong carrega rotas via declarative config, e os bancos são criados no init do Postgres.
+
+### URLs
+
+| Serviço | URL | Credenciais |
+|---------|-----|-------------|
+| **Frontend** | http://localhost:3000 | — |
+| **Keycloak Admin** | http://localhost:8080 | admin / admin |
+| **Kong Gateway** | http://localhost:8000 | — |
+| **Kong Admin API** | http://localhost:8001 | — |
+| **RabbitMQ Management** | http://localhost:15672 | admin / admin |
+| **Grafana** | http://localhost:3001 | admin / admin |
+| **Prometheus** | http://localhost:9090 | — |
+| **Game Service Swagger** | http://localhost:4001/docs | — |
+| **Wallet Service Swagger** | http://localhost:4002/docs | — |
+| **Game Metrics** | http://localhost:4001/metrics | — |
+| **Wallet Metrics** | http://localhost:4002/metrics | — |
+
+### Usuários de teste
+
+| Usuário | Senha | Descrição |
+|---------|-------|-----------|
+| `player` | `player123` | Jogador pré-configurado no Keycloak |
+
+O sistema também permite registro de novos usuários via Keycloak. A wallet é criada automaticamente no primeiro login com saldo inicial de R$ 100,00.
+
+### Comandos úteis
+
+```bash
+bun run docker:up      # Sobe tudo
+bun run docker:down    # Para os containers
+bun run docker:prune   # Remove tudo (containers, volumes, imagens)
+
+# Testes
+cd services/games && bun test tests/unit      # Unitários do Game Service
+cd services/wallets && bun test tests/unit    # Unitários do Wallet Service
+cd services/games && bun test tests/e2e       # E2E (requer docker:up)
+```
+
+---
+
+## Decisões de Arquitetura
+
+### DDD e Bounded Contexts
+
+O sistema é dividido em dois bounded contexts com responsabilidades claras:
+
+**Game Service** (`services/games/`) — Ciclo de vida das rodadas, apostas e lógica de crash.
+- `Round` — Agregado principal. Gerencia estados: `WAITING → BETTING → RUNNING → CRASHED`
+- `Bet` — Entidade dentro do agregado Round: `PENDING → PLACED → CASHED_OUT / LOST`
+- `ProvablyFairService` — Domain service puro (sem dependências de infra) para geração e verificação de crash points
+
+**Wallet Service** (`services/wallets/`) — Carteira do jogador: saldo, crédito e débito.
+- `Wallet` — Agregado principal. Uma wallet por jogador, saldo em `BigInt` centavos
+- `Transaction` — Registro de auditoria com `referenceId` único para idempotência
+
+Cada serviço segue a estrutura de camadas DDD:
+```
+src/
+├── domain/         # Entidades, value objects, erros, interfaces de repositório
+├── application/    # Serviços de aplicação, DTOs, event handlers
+├── infrastructure/ # Repositórios (Prisma), messaging (RabbitMQ), auth (JWT), metrics
+└── presentation/   # Controllers, gateways (WebSocket), DTOs de request/response
+```
+
+### Comunicação entre Serviços (RabbitMQ)
+
+Fluxo de uma aposta (saga simplificada):
+
+```
+1. Player POST /games/bet
+2. Game Service → cria Bet (PENDING) → publica "bet.placed" no RabbitMQ
+3. Wallet Service → consome "bet.placed" → debita wallet atomicamente
+   ├─ Sucesso → publica "wallet.debited"
+   └─ Falha → publica "wallet.debit-failed"
+4. Game Service → consome evento
+   ├─ "wallet.debited" → confirma Bet (PENDING → PLACED)
+   └─ "wallet.debit-failed" → mantém Bet em PENDING (rejeitada)
+```
+
+Fluxo de cashout:
+```
+1. Player POST /games/bet/cashout
+2. Game Service → calcula payout (aposta × multiplicador) → persiste Bet (CASHED_OUT)
+3. Game Service → publica "bet.won" no RabbitMQ
+4. Wallet Service → consome "bet.won" → credita wallet com o payout
+```
+
+Fluxo de crash (perdeu):
+```
+1. Round crasha → todas as bets ativas marcadas como LOST
+2. Game Service → publica "bet.lost" para cada bet perdida (nenhuma ação de wallet necessária)
+```
+
+**Trade-off**: Eventual consistency com saga simplificada. A consistência é garantida pela idempotência do `referenceId` nas transações de wallet — se uma mensagem for processada mais de uma vez, a segunda é ignorada.
+
+### Precisão Monetária
+
+- **Armazenamento**: `BigInt` em centavos (`BIGINT` no PostgreSQL)
+- **Nunca** usamos `float` ou `number` para valores monetários
+- **Validação**: O saldo nunca fica negativo (verificado atomicamente na transação do banco)
+- **Conversão**: Centavos → reais apenas no frontend para display (`10000n` → `R$ 100,00`)
+
+### Provably Fair
+
+Implementação baseada em hash chain + HMAC, padrão da indústria:
+
+1. **Hash Chain**: Uma chain de 1000 hashes SHA-256 é gerada no startup
+2. **Crash Point**: Calculado via `HMAC-SHA256(seed, hash)` — determinístico e verificável
+3. **Ordem reversa**: Hashes usados do último para o primeiro (impossível prever o próximo)
+4. **House edge**: 4% embutido na fórmula de cálculo
+5. **Verificação**: Endpoint `GET /games/rounds/:id/verify` retorna `seed`, `hash`, `previousHash` e `crashPoint` para verificação independente
+
+**Trade-off**: O salt é fixo ("crash-game-salt"). Em produção, seria um salt público anunciado antes de cada série de rodadas.
+
+### WebSocket (Socket.IO)
+
+Conexão via namespace `/game`. Server-push only — todas as ações do jogador são via REST.
+
+| Evento | Payload | Descrição |
+|--------|---------|-----------|
+| `round:start` | `{ id, hash }` | Nova rodada iniciou (fase de apostas) |
+| `round:betting-countdown` | `{ timeLeft }` | Countdown da fase de apostas (ms) |
+| `round:betting-closed` | — | Fase de apostas encerrou |
+| `round:tick` | `{ multiplier }` | Atualização do multiplicador (~100ms) |
+| `round:crash` | `{ roundId, crashPoint, hash }` | Rodada crashou |
+| `round:result` | `{ roundId, bets[] }` | Resultado final com todas as apostas |
+| `bet:placed` | `{ id, playerId, playerName, amountCents, status }` | Nova aposta na rodada |
+| `bet:cashout` | `{ id, playerId, cashoutMultiplier, payoutCents }` | Jogador fez cashout |
+| `round:current` | `RoundInfo` | Estado completo (enviado ao conectar) |
+
+**Trade-off**: O multiplicador é calculado no servidor (single source of truth). Isso garante consistência entre múltiplas abas/jogadores, mas adiciona ~100ms de latência visual.
+
+### Frontend
+
+| Tecnologia | Uso |
+|------------|-----|
+| **Vite + React** | Framework — build rápido, HMR instantâneo |
+| **TypeScript strict** | Type safety em todo o frontend |
+| **Tailwind CSS v4** | Design system via CSS custom properties |
+| **Canvas API** | Gráfico do crash — 60fps, gradientes, glow |
+| **Zustand** | Client state — jogo (multiplier, rodada, bets) |
+| **TanStack Query** | Server state — wallet, histórico, leaderboard |
+| **Framer Motion** | Animações — crash shake, slide-in, pulse |
+| **Socket.IO Client** | WebSocket — eventos em tempo real |
+| **react-oidc-context** | Auth — OIDC flow com Keycloak |
+| **sonner** | Toast notifications — erros, cashout, aposta |
+
+Tema dark inspirado em plataformas de iGaming (Stake, BC.Game) com:
+- Glassmorphism e gradientes ambient no background
+- Neon green (#00e676) como cor primária com glow effects
+- Font mono (JetBrains Mono) para valores numéricos
+- Responsivo — mobile-first com sidebar colapsável
+
+### Autenticação
+
+OIDC Authorization Code Flow com PKCE via Keycloak:
+- Frontend usa `react-oidc-context` para redirect e gerenciamento de tokens
+- Backend valida JWTs via JWKS (chave pública do Keycloak via `jwks-rsa`)
+- Token contém `sub` (player ID), `preferred_username` e `email`
+- Registro de novos usuários habilitado no Keycloak
+- Tema customizado (dark) no login/registro do Keycloak
+
+### Observabilidade (Prometheus + Grafana)
+
+**Métricas do Game Service** (`prom-client`):
+- `crash_rounds_total` — Total de rodadas jogadas
+- `crash_bets_total` — Total de apostas
+- `crash_bet_amount_cents_total` — Volume total apostado (centavos)
+- `crash_cashouts_total` — Total de cashouts
+- `crash_cashout_amount_cents_total` — Volume total sacado
+- `crash_current_multiplier` — Multiplicador atual da rodada
+- `crash_active_players` — Jogadores com aposta ativa
+- `crash_round_duration_seconds` — Duração de cada rodada
+- `crash_ws_event_latency_ms` — Latência de eventos WebSocket
+
+**Métricas do Wallet Service**:
+- `wallet_transactions_total` — Total de transações (crédito/débito)
+- `wallet_transaction_amount_cents_total` — Volume transacionado
+- `wallet_balance_operation_duration_ms` — Latência de operações
+- `wallet_active_count` — Wallets acessadas
+- `wallet_failed_transactions_total` — Transações falhadas
+
+**Grafana**: Dashboard "Crash Game - Overview" provisionado automaticamente com 12 painéis: stats, gauges, time series para volume, duração, latência e memória.
+
+**Prometheus**: Scrape a cada 15s nos endpoints `/metrics` de ambos os serviços.
+
+### Rate Limiting
+
+Configurado no Kong via plugin `rate-limiting`:
+- **Game Service**: 120 requests/minuto por IP
+- **Wallet Service**: 60 requests/minuto por IP
+
+---
+
+## Trade-offs Relevantes
+
+| Decisão | Alternativa Considerada | Motivo da Escolha |
+|---------|------------------------|-------------------|
+| Prisma ORM | MikroORM / TypeORM | Melhor DX, type safety nativo, migrations simples |
+| amqplib direto | @nestjs/microservices | Mais controle sobre queues, exchanges e handlers |
+| Canvas para gráfico | SVG / D3.js | Performance superior para animação contínua a 60fps |
+| BigInt para dinheiro | Decimal.js | Nativo do JS/PostgreSQL, sem dependência extra |
+| Zustand | Context API / Redux | Mais performático para updates frequentes (~10/s de ticks) |
+| Saga simplificada | Outbox pattern completo | Complexidade adequada para o escopo, idempotência via referenceId |
+| Vite + React | Next.js / TanStack Start | Mais leve, sem SSR necessário para SPA de jogo |
+| Socket.IO | ws nativo | Reconnection automática, fallback polling, namespaces |
+| Bun runtime | Node.js | Requisito do desafio, faster startup e imports |
+
+---
+
+## Funcionalidades Implementadas
+
+### Core (Requisitos obrigatórios)
+- [x] Game loop completo (WAITING → BETTING → RUNNING → CRASHED)
+- [x] Fase de apostas com countdown configurável (10s padrão)
+- [x] Uma aposta por jogador por rodada
+- [x] Cash out durante rodada ativa (payout = aposta × multiplicador)
+- [x] Wallet com precisão monetária (BigInt centavos, saldo nunca negativo)
+- [x] Comunicação Game ↔ Wallet via RabbitMQ (saga assíncrona)
+- [x] WebSocket para sincronização em tempo real (multiplier, bets, crash)
+- [x] Autenticação via Keycloak (OIDC PKCE, JWT validation via JWKS)
+- [x] Provably Fair (hash chain SHA-256 + HMAC, endpoint de verificação)
+- [x] Swagger/OpenAPI em ambos os serviços
+- [x] Docker Compose — `bun run docker:up` sobe tudo sem passos manuais
+
+### Bônus implementados
+- [x] **Auto cashout** — Jogador define multiplicador alvo para saque automático
+- [x] **Auto bet** — UI para Fixed/Martingale com stop-loss/win configurável
+- [x] **Observabilidade** — Prometheus + Grafana com dashboard provisionado automaticamente (12 painéis: rounds, bets, cashouts, latência, memória)
+- [x] **Efeitos sonoros** — Web Audio API para tick, bet, cashout e crash (sem arquivos mp3)
+- [x] **Leaderboard** — Top jogadores por lucro (24h / semana / all-time)
+- [x] **Rate limiting** — Via Kong (120 req/min games, 60 req/min wallets)
+- [x] **Fórmula da curva na UI** — `e^(0.00006t) · house 4%` exibida no gráfico
+- [x] **Dark mode** — Estética premium de cassino (glassmorphism, neon accents, gradientes)
+- [x] **Animações** — Canvas graph com gradiente, dot pulsante, crash shake, Framer Motion
+- [x] **Tema customizado no Keycloak** — Login/registro dark com branding Jungle Crash
+- [x] **Registro de usuários** — Habilitado no Keycloak com auto-criação de wallet
+
+### Testes
+- [x] **Unitários — Game Service**: Round lifecycle (transições de estado, invariantes), Bet (cashout, status, validação), Provably Fair (determinismo, hash chain, verificação), Game Engine
+- [x] **Unitários — Wallet Service**: Wallet (credit, debit, saldo insuficiente, precisão BigInt)
+- [x] **E2E — Game Service**: Health check, fluxo de aposta, verificação provably fair
+- [x] **E2E — Frontend**: Login flow, game interaction (Playwright)
+
+```bash
+# Rodar testes
+cd services/games && bun test tests/unit       # 4 suítes, ~30 testes
+cd services/wallets && bun test tests/unit     # 1 suíte, ~10 testes
+cd services/games && bun test tests/e2e        # requer docker:up
+```

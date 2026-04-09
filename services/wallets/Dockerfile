@@ -3,10 +3,11 @@ FROM oven/bun:1-alpine
 WORKDIR /app
 
 COPY package.json ./
-RUN bun install
+COPY prisma ./prisma/
+RUN bun install && bunx prisma generate
 
 COPY . .
 
 EXPOSE 4002
 
-CMD ["bun", "run", "src/main.ts"]
+CMD ["sh", "-c", "bunx prisma db push --skip-generate && bun run src/main.ts"]

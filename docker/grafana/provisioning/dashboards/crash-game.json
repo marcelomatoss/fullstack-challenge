@@ -1,0 +1,133 @@
+{
+  "id": null,
+  "uid": "crash-game-overview",
+  "title": "Crash Game - Overview",
+  "tags": ["crash-game"],
+  "timezone": "browser",
+  "refresh": "5s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Rounds Played",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [{ "expr": "crash_rounds_total", "legendFormat": "Rounds" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "green" } } }
+    },
+    {
+      "id": 2,
+      "title": "Bets Placed",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [{ "expr": "crash_bets_total", "legendFormat": "Bets" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "blue" } } }
+    },
+    {
+      "id": 3,
+      "title": "Cashouts",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [{ "expr": "crash_cashouts_total", "legendFormat": "Cashouts" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "orange" } } }
+    },
+    {
+      "id": 4,
+      "title": "Active Players",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [{ "expr": "crash_active_players", "legendFormat": "Players" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "purple" } } }
+    },
+    {
+      "id": 5,
+      "title": "Current Multiplier",
+      "type": "gauge",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [{ "expr": "crash_current_multiplier", "legendFormat": "Multiplier" }],
+      "fieldConfig": { "defaults": { "min": 1, "max": 100, "thresholds": { "steps": [
+        { "value": 1, "color": "red" },
+        { "value": 2, "color": "orange" },
+        { "value": 5, "color": "green" }
+      ] } } }
+    },
+    {
+      "id": 6,
+      "title": "Wallet Transactions",
+      "type": "stat",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "datasource": "Prometheus",
+      "targets": [{ "expr": "wallet_transactions_total", "legendFormat": "{{ type }}" }],
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "yellow" } } }
+    },
+    {
+      "id": 7,
+      "title": "Bet & Cashout Volume (R$/min)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "rate(crash_bet_amount_cents_total[5m]) / 100", "legendFormat": "Bet R$/min" },
+        { "expr": "rate(crash_cashout_amount_cents_total[5m]) / 100", "legendFormat": "Cashout R$/min" }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Round Duration (seconds)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "crash_round_duration_seconds", "legendFormat": "Duration" }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Bets & Cashouts per Minute",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "rate(crash_bets_total[1m]) * 60", "legendFormat": "Bets/min" },
+        { "expr": "rate(crash_cashouts_total[1m]) * 60", "legendFormat": "Cashouts/min" }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Wallet Operation Duration (ms)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "wallet_balance_operation_duration_ms", "legendFormat": "{{ operation }}" }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "WebSocket Latency (ms)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "crash_ws_event_latency_ms", "legendFormat": "WS Latency" }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "Process Memory (MB)",
+      "type": "timeseries",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "datasource": "Prometheus",
+      "targets": [
+        { "expr": "process_resident_memory_bytes{job='game-service'} / 1024 / 1024", "legendFormat": "Games RSS" },
+        { "expr": "process_resident_memory_bytes{job='wallet-service'} / 1024 / 1024", "legendFormat": "Wallets RSS" }
+      ]
+    }
+  ],
+  "schemaVersion": 39
+}

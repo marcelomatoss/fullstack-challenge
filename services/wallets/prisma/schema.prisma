@@ -1,0 +1,61 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Wallet {
+  id           String   @id @default(uuid())
+  playerId     String   @unique @map("player_id")
+  balanceCents BigInt   @default(0) @map("balance_cents")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  transactions Transaction[]
+
+  @@map("wallets")
+}
+
+model Transaction {
+  id          String          @id @default(uuid())
+  walletId    String          @map("wallet_id")
+  type        TransactionType
+  amountCents BigInt          @map("amount_cents")
+  referenceId String          @unique @map("reference_id")
+  description String?
+  createdAt   DateTime        @default(now()) @map("created_at")
+
+  wallet Wallet @relation(fields: [walletId], references: [id])
+
+  @@map("transactions")
+}
+
+enum TransactionType {
+  CREDIT
+  DEBIT
+}
+
+model InboxMessage {
+  id          String   @id @default(uuid())
+  messageId   String   @unique @map("message_id")
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at")
+
+  @@map("inbox_messages")
+}
+
+model OutboxMessage {
+  id          String   @id @default(uuid())
+  aggregateId String   @map("aggregate_id")
+  type        String
+  payload     Json
+  published   Boolean  @default(false)
+  createdAt   DateTime @default(now()) @map("created_at")
+  publishedAt DateTime? @map("published_at")
+
+  @@index([published, createdAt])
+  @@map("outbox_messages")
+}
