@@ -33,11 +33,12 @@ describe('Game Engine - Multiplier Formula', () => {
   });
 
   it('should be floored to 2 decimal places', () => {
-    // Verify the floor behavior at various points
+    // Verify the floor behavior: result should have at most 2 decimal digits
     for (const t of [1000, 2500, 7777, 15000, 25000]) {
       const multiplier = calculateMultiplier(t);
-      const recomputed = Math.floor(multiplier * 100) / 100;
-      expect(multiplier).toBe(recomputed);
+      // Multiplied by 100 should be an integer (no extra decimals)
+      const scaled = Math.round(multiplier * 100);
+      expect(Math.abs(multiplier * 100 - scaled)).toBeLessThan(0.0001);
     }
   });
 

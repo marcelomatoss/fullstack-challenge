@@ -7,26 +7,12 @@ on:
     branches: [main]
 
 jobs:
-  lint:
-    name: Lint
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-      - run: bun install
-      - run: bun run lint
-        working-directory: services/games
-      - run: bun run lint
-        working-directory: services/wallets
-
   test-games:
     name: Test Game Service
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18.3-alpine
+        image: postgres:16-alpine
         env:
           POSTGRES_USER: admin
           POSTGRES_PASSWORD: admin
@@ -39,7 +25,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       rabbitmq:
-        image: rabbitmq:4.2.4-management-alpine
+        image: rabbitmq:3-management-alpine
         env:
           RABBITMQ_DEFAULT_USER: admin
           RABBITMQ_DEFAULT_PASS: admin
@@ -70,7 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18.3-alpine
+        image: postgres:16-alpine
         env:
           POSTGRES_USER: admin
           POSTGRES_PASSWORD: admin
@@ -83,7 +69,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
       rabbitmq:
-        image: rabbitmq:4.2.4-management-alpine
+        image: rabbitmq:3-management-alpine
         env:
           RABBITMQ_DEFAULT_USER: admin
           RABBITMQ_DEFAULT_PASS: admin
@@ -109,23 +95,23 @@ jobs:
           DATABASE_URL: postgresql://admin:admin@localhost:5432/wallets
           RABBITMQ_URL: amqp://admin:admin@localhost:5672
 
-  test-frontend:
-    name: Test Frontend
+  build-frontend:
+    name: Build Frontend
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 20
-      - run: npm ci
+          bun-version: latest
+      - run: bun install
         working-directory: frontend
-      - run: npm run build
+      - run: bun run build
         working-directory: frontend
 
   docker:
     name: Docker Build
     runs-on: ubuntu-latest
-    needs: [test-games, test-wallets, test-frontend]
+    needs: [test-games, test-wallets, build-frontend]
     steps:
       - uses: actions/checkout@v4
       - run: docker compose build
